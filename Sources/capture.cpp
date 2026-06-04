@@ -35,14 +35,18 @@ void init_capture(snd_pcm_t        **cap_handle,
     /* 交错模式 */
     snd_pcm_hw_params_set_access(*cap_handle, params, SND_PCM_ACCESS_RW_INTERLEAVED);
 
-    /* 有符号 16 位小端格式 */
-    snd_pcm_hw_params_set_format(*cap_handle, params, SND_PCM_FORMAT_S32_LE);
+    /* WM8960 原生 24-bit, 3 字节存储 */
+    int rc_format = snd_pcm_hw_params_set_format(*cap_handle, params, SND_PCM_FORMAT_S24_3LE);
+    if (rc_format < 0) {
+        // 降级到 S16_LE (24-bit 高位截断, 噪声 floor 抬高)
+        std::cerr << "S24_3LE 不支持, 降级到 S16_LE" << std::endl;
+        snd_pcm_hw_params_set_format(*cap_handle, params, SND_PCM_FORMAT_S16_LE);
+    }
 
     /* 双声道（立体声） */
     snd_pcm_hw_params_set_channels(*cap_handle, params, number_of_channels);
 
-    /* 44100 位/秒采样率（CD 质量） */
-
+    /* 设置采样率 (使用传入的 play_freq, 不覆盖) */
     snd_pcm_hw_params_set_rate_near(*cap_handle, params, cap_freq, &dir);
 
     //    snd_pcm_hw_params_set_buffer_size_near (cap_handle, params, &frames);

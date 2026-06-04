@@ -34,14 +34,17 @@ void init_playback(snd_pcm_t        **handle,
     /* 交错模式 */
     snd_pcm_hw_params_set_access(*handle, params, SND_PCM_ACCESS_RW_INTERLEAVED);
 
-    /* 有符号 16 位小端格式 */
-    snd_pcm_hw_params_set_format(*handle, params, SND_PCM_FORMAT_S32_LE);
+    /* WM8960 原生 24-bit */
+    int rc_format = snd_pcm_hw_params_set_format(*handle, params, SND_PCM_FORMAT_S24_3LE);
+    if (rc_format < 0) {
+        std::cerr << "S24_3LE 不支持, 降级到 S16_LE" << std::endl;
+        snd_pcm_hw_params_set_format(*handle, params, SND_PCM_FORMAT_S16_LE);
+    }
 
     /* 双声道（立体声） */
     snd_pcm_hw_params_set_channels(*handle, params, number_of_channels);
 
-    /* 44100 位/秒采样率（CD 质量） */
-
+    /* 设置采样率 (使用传入的 play_freq, 不覆盖) */
     snd_pcm_hw_params_set_rate_near(*handle, params, play_freq, &dir);
     snd_pcm_uframes_t play_min_period_size_to_set = 1;
     snd_pcm_hw_params_set_period_size_min(*handle, params, &play_min_period_size_to_set, &dir);

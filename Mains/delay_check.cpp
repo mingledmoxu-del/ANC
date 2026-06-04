@@ -41,7 +41,7 @@ int main(int argc, char *argv[]) {
 #endif
 
     snd_pcm_t *cap_handle;
-    unsigned int play_freq = 44100;
+    unsigned int play_freq = SAMPLE_RATE;
     unsigned int number_of_channels = NR_OF_CHANNELS;
     snd_pcm_uframes_t cap_frames_per_period = CAP_FRAMES_PER_PERIOD;
     snd_pcm_uframes_t cap_frames_per_device_buffer = CAP_PERIODS_PER_BUFFER * CAP_FRAMES_PER_PERIOD;

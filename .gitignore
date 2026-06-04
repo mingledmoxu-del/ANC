@@ -127,3 +127,19 @@ octave-workspace
 *.dat
 
 Scripts/audio_files
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# AI / Tooling
+.claude/
+
+# Local / Sensitive
+test_keys.py
+test_ssh.py
+ansible/inventory.ini
+
+# Test Results
+Scripts/cyclic_test_results/

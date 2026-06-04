@@ -1,23 +1,30 @@
 
-#include <vector>
+#include "../Headers/LMSFilter.h"
+#include "../Headers/capture.h"
+#include "../Headers/common.h"
+#include "../Headers/playback.h"
+#include "../Headers/processing.h"
 #include <chrono>
 #include <iostream>
 #include <omp.h>
 #include <random>
-#include "../Headers/capture.h"
-#include "../Headers/playback.h"
-#include "../Headers/processing.h"
-#include "../Headers/common.h"
-#include "../Headers/LMSFilter.h"
+#include <vector>
 
 #define DEPLOYED_ON_RPI
 #define FEEDFORWARD
 
-int main() {
+int main(int argc, char *argv[]) {
 
     omp_set_num_threads(4);
 
-    const long RESERVED_SAMPLES = 2560000;
+    // 工位友好: 默认音量 3%, 约 4 秒
+    // 用法: sudo ./secPath [loops] [volume]
+    //        sudo ./secPath 500 0.01   # 1.3 秒, 1% 音量 (安静但收敛稍差)
+    int   total_loops   = (argc > 1) ? std::stoi(argv[1])   : 1500;
+    float probe_volume  = (argc > 2) ? std::stof(argv[2])   : 0.03f;
+    int   warmup_loops  = 200;
+
+    const long                     RESERVED_SAMPLES = 2560000;
     std::vector<fixed_sample_type> err_vec;
     err_vec.reserve(RESERVED_SAMPLES);
     std::vector<fixed_sample_type> ref_vec;
@@ -28,40 +35,62 @@ int main() {
     corr_vec_2.reserve(RESERVED_SAMPLES);
 
 #ifdef DEPLOYED_ON_RPI
-    const std::string capture_device_name = RPI_CAPTURE_DEVICE_NAME;
+    const std::string capture_device_name  = RPI_CAPTURE_DEVICE_NAME;
     const std::string playback_device_name = RPI_PLAYBACK_DEVICE_NAME;
 #else
-    const std::string capture_device_name = "default";
+    const std::string capture_device_name  = "default";
     const std::string playback_device_name = "default";
 #endif
 
-    snd_pcm_t *cap_handle;
-    unsigned int play_freq = 44100;
-    unsigned int number_of_channels = NR_OF_CHANNELS;
-    snd_pcm_uframes_t cap_frames_per_period = CAP_FRAMES_PER_PERIOD;
+    snd_pcm_t        *cap_handle;
+    unsigned int      play_freq                    = SAMPLE_RATE;
+    unsigned int      number_of_channels           = NR_OF_CHANNELS;
+    snd_pcm_uframes_t cap_frames_per_period        = CAP_FRAMES_PER_PERIOD;
     snd_pcm_uframes_t cap_frames_per_device_buffer = CAP_PERIODS_PER_BUFFER * CAP_FRAMES_PER_PERIOD;
 
-    init_capture(&cap_handle, &play_freq, &cap_frames_per_period, &cap_frames_per_device_buffer, NR_OF_CHANNELS,
+    init_capture(&cap_handle,
+                 &play_freq,
+                 &cap_frames_per_period,
+                 &cap_frames_per_device_buffer,
+                 NR_OF_CHANNELS,
                  capture_device_name);
 
-    snd_pcm_t *play_handle;
+    snd_pcm_t        *play_handle;
     snd_pcm_uframes_t play_frames_per_period = PLAY_FRAMES_PER_PERIOD;
-    snd_pcm_uframes_t play_frames_per_device_buffer = PLAY_PERIODS_PER_BUFFER * PLAY_FRAMES_PER_PERIOD;
+    snd_pcm_uframes_t play_frames_per_device_buffer =
+        PLAY_PERIODS_PER_BUFFER * PLAY_FRAMES_PER_PERIOD;
 
-    init_playback(&play_handle, &play_freq, &play_frames_per_period,
-                  &play_frames_per_device_buffer, number_of_channels, playback_device_name);
+    init_playback(&play_handle,
+                  &play_freq,
+                  &play_frames_per_period,
+                  &play_frames_per_device_buffer,
+                  number_of_channels,
+                  playback_device_name);
 
-    int sample = 0;
-    std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> capture_buffer = {0};
-    std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> playback_buffer = {0};
-    std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> processing_buffer = {0};
+    /* WM8960 全双工 I2S: 链接录音和播放流 */
+    snd_pcm_link(cap_handle, play_handle);
+
+    /* 预填充播放缓冲区, 避免 DMA 启动后立刻饿死 */
+    {
+        std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> silence = {0};
+        for (int i = 0; i < 8; i++)
+            playback(play_handle, silence.data(), PLAY_FRAMES_PER_PERIOD);
+    }
+
+    int                                               sample                             = 0;
+    std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> capture_buffer                     = {0};
+    std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> playback_buffer                    = {0};
+    std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> processing_buffer                  = {0};
     std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> reference_generated_for_processing = {0};
-    const int START_PROCESSING_AFTER_SAMPLE = 1000;
+    const int                                         START_PROCESSING_AFTER_SAMPLE      = warmup_loops;
 
     auto secondary_path_estimation_filter = LMSFilter<FX_FILTER_LENGTH>(SEC_PATH_LMS_STEP_SIZE);
 
+    std::cout << "[secPath] loops=" << total_loops << " volume=" << probe_volume
+              << " (" << (total_loops * CAP_FRAMES_PER_PERIOD * 1000 / SAMPLE_RATE)
+              << " ms)" << std::endl;
 
-    while (sample < 300000) {
+    while (sample < total_loops) {
         ++sample;
 #pragma omp parallel sections
         {
@@ -81,7 +110,8 @@ int main() {
 #pragma omp section
             {
                 if (sample > START_PROCESSING_AFTER_SAMPLE) {
-                    secondary_path_identification(processing_buffer.data(), reference_generated_for_processing.data(),
+                    secondary_path_identification(processing_buffer.data(),
+                                                  reference_generated_for_processing.data(),
                                                   BUFFER_SAMPLE_SIZE,
                                                   secondary_path_estimation_filter);
                 }
@@ -90,27 +120,29 @@ int main() {
                     if (i % 2)
                         corr_vec_2.push_back(processing_buffer[i]);
                     else
-                        corr_vec.push_back(floating_to_signed_fixed(secondary_path_estimation_filter.fir_filter.get_coefficients().at(0)));
+                        corr_vec.push_back(floating_to_signed_fixed(
+                            secondary_path_estimation_filter.fir_filter.get_coefficients().at(0)));
                 }
 #endif
-
             }
 #pragma omp section
             {
-
                 for (unsigned int i = 0; i < BUFFER_SAMPLE_SIZE; ++i) {
-                    float r = -1.0f + static_cast <float> (rand()) / (RAND_MAX / 2.0f);
+                    float r = probe_volume * (-1.0f + static_cast<float>(rand()) / (RAND_MAX / 2.0f));
                     playback_buffer.at(i) = floating_to_signed_fixed(r);
                 }
                 playback(play_handle, playback_buffer.data(), PLAY_FRAMES_PER_PERIOD);
             }
         }
-// 在数组之间交换数据
-        std::copy(playback_buffer.begin(), playback_buffer.end(), reference_generated_for_processing.begin());
+        // 在数组之间交换数据
+        std::copy(playback_buffer.begin(),
+                  playback_buffer.end(),
+                  reference_generated_for_processing.begin());
         std::copy(capture_buffer.begin(), capture_buffer.end(), processing_buffer.begin());
     }
 
-    std::cout << "Final coefficients:" << "\n";
+    std::cout << "Final coefficients:"
+              << "\n";
     for (float coeff : secondary_path_estimation_filter.fir_filter.get_coefficients()) {
         std::cout << coeff << ",\n";
     }
@@ -126,4 +158,3 @@ int main() {
 
     return 0;
 }
-

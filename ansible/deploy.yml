@@ -1,0 +1,161 @@
+---
+# Python ANC 部署到树莓派 + Ubuntu 服务器
+# ==========================================
+
+- name: 部署 Python ANC 系统
+  hosts: all
+  gather_facts: yes
+
+  tasks:
+    # ============================================================
+    # 1. 环境检查
+    # ============================================================
+    - name: 检查 Python3
+      command: python3 --version
+      register: pyver
+      changed_when: false
+
+    - name: 显示 Python 版本
+      debug:
+        msg: "{{ inventory_hostname }}: {{ pyver.stdout }}"
+
+    - name: 检查 OS
+      command: uname -a
+      register: uname_out
+      changed_when: false
+
+    - name: 显示 OS 信息
+      debug:
+        msg: "{{ uname_out.stdout }}"
+
+    # ============================================================
+    # 2. 安装 pip 依赖
+    # ============================================================
+    - name: 安装 numpy
+      pip:
+        name: numpy
+        state: present
+      become: yes
+      ignore_errors: yes
+
+    - name: 安装 sounddevice
+      pip:
+        name: sounddevice
+        state: present
+      become: yes
+      ignore_errors: yes
+
+    # ============================================================
+    # 3. 上传 ANC 代码
+    # ============================================================
+    - name: 创建目标目录
+      file:
+        path: /tmp/python_anc
+        state: directory
+        mode: '0755'
+
+    - name: 上传 config.py
+      copy:
+        src: ../python_anc/config.py
+        dest: /tmp/python_anc/config.py
+        mode: '0644'
+
+    - name: 上传 dsp.py
+      copy:
+        src: ../python_anc/dsp.py
+        dest: /tmp/python_anc/dsp.py
+        mode: '0644'
+
+    - name: 上传 audio_engine.py
+      copy:
+        src: ../python_anc/audio_engine.py
+        dest: /tmp/python_anc/audio_engine.py
+        mode: '0644'
+
+    - name: 上传 sec_path.py
+      copy:
+        src: ../python_anc/sec_path.py
+        dest: /tmp/python_anc/sec_path.py
+        mode: '0644'
+
+    - name: 上传 main.py
+      copy:
+        src: ../python_anc/main.py
+        dest: /tmp/python_anc/main.py
+        mode: '0755'
+
+    - name: 上传 requirements.txt
+      copy:
+        src: ../python_anc/requirements.txt
+        dest: /tmp/python_anc/requirements.txt
+        mode: '0644'
+
+    # ============================================================
+    # 4. 验证导入
+    # ============================================================
+    - name: 验证 Python 模块导入
+      command: python3 -c "from dsp import FxLMSFilter, DCRemoval; import config; print('OK')"
+      args:
+        chdir: /tmp/python_anc
+      register: import_test
+      changed_when: false
+      ignore_errors: yes
+
+    - name: 导入测试结果
+      debug:
+        msg: "{{ inventory_hostname }}: {{ import_test.stdout | default(import_test.stderr) }}"
+
+    # ============================================================
+    # 5. 检查音频设备 (仅树莓派)
+    # ============================================================
+    - name: 列出音频设备
+      command: python3 main.py devices
+      args:
+        chdir: /tmp/python_anc
+      register: devices_out
+      changed_when: false
+      ignore_errors: yes
+
+    - name: 音频设备列表
+      debug:
+        msg: "{{ inventory_hostname }}:\n{{ devices_out.stdout }}"
+      when: devices_out.stdout | default('') != ''
+
+    # ============================================================
+    # 6. ALSA 声卡检查 (仅树莓派)
+    # ============================================================
+    - name: 检查 ALSA 声卡
+      command: cat /proc/asound/cards
+      register: alsa_cards
+      changed_when: false
+      ignore_errors: yes
+
+    - name: ALSA 声卡信息
+      debug:
+        msg: "{{ inventory_hostname }} ALSA cards:\n{{ alsa_cards.stdout }}"
+      when: alsa_cards.stdout | default('') != ''
+
+
+# ============================================================
+# 树莓派专项: 实时 ANC 测试
+# ============================================================
+- name: 树莓派 ANC 实时测试
+  hosts: raspberry_pi
+  gather_facts: no
+
+  tasks:
+    - name: 运行实时 ANC (5 秒)
+      command: timeout 8 python3 main.py run --duration 5
+      args:
+        chdir: /tmp/python_anc
+      register: anc_run
+      changed_when: false
+      ignore_errors: yes
+
+    - name: ANC 测试结果
+      debug:
+        msg: |
+          === ANC 测试输出 ({{ inventory_hostname }}) ===
+          {{ anc_run.stdout }}
+          === STDERR ===
+          {{ anc_run.stderr }}

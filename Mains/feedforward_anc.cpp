@@ -52,7 +52,7 @@ int main() {
 #endif
 
     snd_pcm_t *cap_handle;
-    unsigned int play_freq = 44100;
+    unsigned int play_freq = SAMPLE_RATE;
     unsigned int number_of_channels = NR_OF_CHANNELS;
     snd_pcm_uframes_t cap_frames_per_period = CAP_FRAMES_PER_PERIOD;
     snd_pcm_uframes_t cap_frames_per_device_buffer = CAP_PERIODS_PER_BUFFER * CAP_FRAMES_PER_PERIOD;
@@ -66,6 +66,16 @@ int main() {
 
     init_playback(&play_handle, &play_freq, &play_frames_per_period,
                   &play_frames_per_device_buffer, number_of_channels, playback_device_name);
+
+    /* WM8960 全双工 I2S: 链接录音和播放流 */
+    snd_pcm_link(cap_handle, play_handle);
+
+    /* 预填充播放缓冲区, 避免 DMA 启动后立刻饿死 */
+    {
+        std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> silence = {0};
+        for (int i = 0; i < 8; i++)
+            playback(play_handle, silence.data(), PLAY_FRAMES_PER_PERIOD);
+    }
 
     int sample = 0;
     std::array<fixed_sample_type, BUFFER_SAMPLE_SIZE> capture_buffer = {0};

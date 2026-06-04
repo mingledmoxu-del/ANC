@@ -29,8 +29,8 @@ if(Python3_FOUND)
 endif()
 
 set(SOUND_INTERFACE_SOURCE_FILES Sources/capture.cpp Sources/playback.cpp)
-set(SOURCE_FILES Sources/common.cpp Sources/processing.cpp Sources/delay_tests.cpp)
-set(HEADER_FILES Headers/common.h Headers/constants.h Headers/FIRFilter.h Headers/LMSFilter.h Headers/BlockLMSFilter.h Headers/matplotlibcpp.h Headers/FxLMSFilter.h Headers/test_commons.h Headers/delay_tests.h Headers/subband_filtering_constants.h)
+set(SOURCE_FILES Sources/common.cpp Sources/processing.cpp Sources/delay_tests.cpp Sources/wm8960_init.cpp)
+set(HEADER_FILES Headers/common.h Headers/constants.h Headers/FIRFilter.h Headers/LMSFilter.h Headers/BlockLMSFilter.h Headers/matplotlibcpp.h Headers/FxLMSFilter.h Headers/test_commons.h Headers/delay_tests.h Headers/subband_filtering_constants.h Headers/wm8960_init.h)
 include_directories(Headers)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -65,3 +65,23 @@ target_link_libraries(lmstest ${ALSA_LIBRARIES} ${PYTHON_LIBRARIES})
 add_executable(fxlmstest Mains/fxlmstest.cpp ${SOURCE_FILES} ${SOUND_INTERFACE_SOURCE_FILES} ${HEADER_FILES})
 target_include_directories(fxlmstest PRIVATE ${PYTHON_INCLUDE_DIRS} ${ALSA_INCLUDE_DIRS})
 target_link_libraries(fxlmstest ${ALSA_LIBRARIES} ${PYTHON_LIBRARIES})
+
+# ===== Step 5: 前馈 + 在线次级路径建模 =====
+add_executable(ffANC_secpath Mains/feedforward_anc_sec_path.cpp ${SOURCE_FILES} ${SOUND_INTERFACE_SOURCE_FILES} ${HEADER_FILES})
+target_include_directories(ffANC_secpath PRIVATE ${PYTHON_INCLUDE_DIRS} ${ALSA_INCLUDE_DIRS})
+target_link_libraries(ffANC_secpath ${ALSA_LIBRARIES} ${PYTHON_LIBRARIES})
+
+# ===== Step 6: 混合 ANC (前馈+反馈) =====
+add_executable(hybrid_anc Mains/hybrid_anc.cpp ${SOURCE_FILES} ${SOUND_INTERFACE_SOURCE_FILES} ${HEADER_FILES})
+target_include_directories(hybrid_anc PRIVATE ${PYTHON_INCLUDE_DIRS} ${ALSA_INCLUDE_DIRS})
+target_link_libraries(hybrid_anc ${ALSA_LIBRARIES} ${PYTHON_LIBRARIES})
+
+# ===== Step 4: 单频 ANC 验证 =====
+add_executable(sine_anc_test Mains/sine_anc_test.cpp ${SOURCE_FILES} ${SOUND_INTERFACE_SOURCE_FILES} ${HEADER_FILES})
+target_include_directories(sine_anc_test PRIVATE ${PYTHON_INCLUDE_DIRS} ${ALSA_INCLUDE_DIRS})
+target_link_libraries(sine_anc_test ${ALSA_LIBRARIES} ${PYTHON_LIBRARIES})
+
+# ===== Step 1: WM8960 硬件测试 =====
+add_executable(wm8960_test Mains/wm8960_test.cpp ${SOURCE_FILES} ${SOUND_INTERFACE_SOURCE_FILES} ${HEADER_FILES})
+target_include_directories(wm8960_test PRIVATE ${ALSA_INCLUDE_DIRS})
+target_link_libraries(wm8960_test ${ALSA_LIBRARIES})
