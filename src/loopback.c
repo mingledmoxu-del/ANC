@@ -189,8 +189,8 @@ static void apply_playback_gain(short *buffer, snd_pcm_sframes_t frames) {
 }
 
 int main(void) {
-    const char *cap_device   = "hw:2,0";
-    const char *pb_device    = "hw:2,0";
+    const char *cap_device   = "hw:3,0";
+    const char *pb_device    = "hw:3,0";
     snd_pcm_t  *cap_handle   = NULL;
     snd_pcm_t  *pb_handle    = NULL;
     short      *buffer       = NULL;

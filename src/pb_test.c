@@ -19,7 +19,7 @@
 #define DURATION 3  /* 秒 */
 
 int main() {
-    const char *dev = "hw:2,0";
+    const char *dev = "hw:3,0";
     snd_pcm_t *handle;
     int err;
     unsigned int rate = RATE;
