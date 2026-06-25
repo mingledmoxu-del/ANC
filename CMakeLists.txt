@@ -55,9 +55,12 @@ else()
     add_executable(pb_test src/pb_test.c)
     target_include_directories(pb_test PRIVATE ${INC_DIR})
 
+    add_executable(rt_loop_record src/rt_loop_record.c)
+    target_include_directories(rt_loop_record PRIVATE ${INC_DIR})
+
     # 链接 ALSA (如果找到)
     if(ALSA_FOUND)
-        foreach(target anc loop pb_test)
+        foreach(target anc loop pb_test rt_loop_record)
             target_link_libraries(${target} PRIVATE ${ALSA_LIBRARIES})
             target_include_directories(${target} PRIVATE ${ALSA_INCLUDE_DIRS})
             if(ALSA_CFLAGS_OTHER)

@@ -127,3 +127,28 @@ octave-workspace
 *.dat
 
 Scripts/audio_files
+
+# Runtime audio logs
+runtime_logs/
+runtime_logs_old_*/
+
+# Temporary backups
+*.bak
+*.bak_*
+src/*.bak*
+
+# Build output
+build/
+
+# Runtime audio logs
+runtime_logs/
+runtime_logs_old_*/
+
+# Temporary backups
+*.bak
+*.bak_*
+src/*.bak*
+
+# Runtime generated audio/data
+*.raw
+*.wav
