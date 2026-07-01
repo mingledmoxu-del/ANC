@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include <alloca.h>
 #include <alsa/asoundlib.h>
+#include <alloca.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,14 +25,28 @@
 
 static volatile sig_atomic_t keep_running = 1;
 
+typedef enum {
+    PROCESS_MODE_GAIN = 0,
+    PROCESS_MODE_FIR,
+    PROCESS_MODE_LMS_STUB,
+    PROCESS_MODE_FXLMS_STUB
+} ProcessMode;
+
 typedef struct {
     const char *device;
+    const char *mode_name;
     unsigned int sample_rate;
     unsigned int channels;
     unsigned int duration_seconds;
     snd_pcm_uframes_t period_size;
     snd_pcm_uframes_t buffer_size;
 } RuntimeConfig;
+
+typedef struct {
+    ProcessMode mode;
+    unsigned int channels;
+    int16_t *fir_history;
+} ProcessState;
 
 static void signal_handler(int sig) {
     (void)sig;
@@ -62,6 +76,29 @@ static unsigned int parse_uint_arg(const char *text, unsigned int fallback) {
     }
 
     return (unsigned int)value;
+}
+
+static ProcessMode parse_process_mode(const char *text, const char **mode_name) {
+    if (text == NULL || strcmp(text, "gain") == 0) {
+        *mode_name = "gain";
+        return PROCESS_MODE_GAIN;
+    }
+    if (strcmp(text, "fir") == 0) {
+        *mode_name = "fir";
+        return PROCESS_MODE_FIR;
+    }
+    if (strcmp(text, "lms_stub") == 0) {
+        *mode_name = "lms_stub";
+        return PROCESS_MODE_LMS_STUB;
+    }
+    if (strcmp(text, "fxlms_stub") == 0) {
+        *mode_name = "fxlms_stub";
+        return PROCESS_MODE_FXLMS_STUB;
+    }
+
+    fprintf(stderr, "Unknown mode '%s', fallback to gain\n", text);
+    *mode_name = "gain";
+    return PROCESS_MODE_GAIN;
 }
 
 static int ensure_output_dir(void) {
@@ -218,6 +255,70 @@ static void apply_gain_0_3(const int16_t *input, int16_t *output, size_t sample_
     for (size_t i = 0; i < sample_count; ++i) {
         int32_t scaled = ((int32_t)input[i] * 3) / 10;
         output[i] = clamp_int16(scaled);
+    }
+}
+
+static int init_process_state(ProcessState *state, ProcessMode mode, unsigned int channels) {
+    memset(state, 0, sizeof(*state));
+    state->mode = mode;
+    state->channels = channels;
+
+    if (mode == PROCESS_MODE_FIR) {
+        state->fir_history = calloc((size_t)channels * 3U, sizeof(*state->fir_history));
+        if (state->fir_history == NULL) {
+            fprintf(stderr, "FIR history allocation failed\n");
+            return -ENOMEM;
+        }
+    }
+
+    return 0;
+}
+
+static void free_process_state(ProcessState *state) {
+    free(state->fir_history);
+    state->fir_history = NULL;
+}
+
+static void process_fir_block(ProcessState *state, const int16_t *input, int16_t *output, snd_pcm_sframes_t frames) {
+    unsigned int channels = state->channels;
+
+    for (snd_pcm_sframes_t frame = 0; frame < frames; ++frame) {
+        for (unsigned int ch = 0; ch < channels; ++ch) {
+            size_t sample_index = (size_t)frame * channels + ch;
+            size_t hist_index = (size_t)ch * 3U;
+            int32_t x0 = input[sample_index];
+            int32_t x1 = state->fir_history[hist_index];
+            int32_t x2 = state->fir_history[hist_index + 1U];
+            int32_t x3 = state->fir_history[hist_index + 2U];
+            int32_t y = (x0 + x1 + x2 + x3) / 4;
+
+            output[sample_index] = clamp_int16(y);
+
+            state->fir_history[hist_index + 2U] = state->fir_history[hist_index + 1U];
+            state->fir_history[hist_index + 1U] = state->fir_history[hist_index];
+            state->fir_history[hist_index] = input[sample_index];
+        }
+    }
+}
+
+static void process_audio_block(
+    ProcessState *state,
+    const int16_t *input,
+    int16_t *output,
+    snd_pcm_sframes_t frames
+) {
+    size_t sample_count = (size_t)frames * state->channels;
+
+    switch (state->mode) {
+    case PROCESS_MODE_FIR:
+        process_fir_block(state, input, output, frames);
+        break;
+    case PROCESS_MODE_LMS_STUB:
+    case PROCESS_MODE_FXLMS_STUB:
+    case PROCESS_MODE_GAIN:
+    default:
+        apply_gain_0_3(input, output, sample_count);
+        break;
     }
 }
 
@@ -437,6 +538,7 @@ int main(int argc, char **argv) {
     snd_pcm_uframes_t actual_playback_period = DEFAULT_PERIOD_SIZE;
     snd_pcm_uframes_t actual_playback_buffer = DEFAULT_BUFFER_SIZE;
     snd_pcm_uframes_t active_period = DEFAULT_PERIOD_SIZE;
+    ProcessState process_state;
     int16_t *input_buffer = NULL;
     int16_t *output_buffer = NULL;
     FILE *input_raw = NULL;
@@ -455,6 +557,8 @@ int main(int argc, char **argv) {
     cfg.sample_rate = argc > 2 ? parse_uint_arg(argv[2], DEFAULT_SAMPLE_RATE) : DEFAULT_SAMPLE_RATE;
     cfg.channels = argc > 3 ? parse_uint_arg(argv[3], DEFAULT_CHANNELS) : DEFAULT_CHANNELS;
     cfg.duration_seconds = argc > 4 ? parse_uint_arg(argv[4], DEFAULT_DURATION_SECONDS) : DEFAULT_DURATION_SECONDS;
+    cfg.mode_name = "gain";
+    process_state.mode = parse_process_mode(argc > 5 ? argv[5] : NULL, &cfg.mode_name);
     cfg.period_size = DEFAULT_PERIOD_SIZE;
     cfg.buffer_size = DEFAULT_BUFFER_SIZE;
 
@@ -463,11 +567,15 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    if (init_process_state(&process_state, process_state.mode, cfg.channels) < 0) {
+        return 1;
+    }
+
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
 
     if (ensure_output_dir() != 0) {
-        return 1;
+        goto cleanup;
     }
 
     input_raw = fopen(INPUT_RAW, "wb");
@@ -533,6 +641,12 @@ int main(int argc, char **argv) {
            (unsigned long)actual_capture_buffer,
            (unsigned long)actual_playback_buffer);
     printf("duration_seconds: %u\n", cfg.duration_seconds);
+    printf("mode: %s\n", cfg.mode_name);
+    if (process_state.mode == PROCESS_MODE_LMS_STUB) {
+        printf("lms_stub is not implemented yet, fallback to gain\n");
+    } else if (process_state.mode == PROCESS_MODE_FXLMS_STUB) {
+        printf("fxlms_stub is not implemented yet, fallback to gain\n");
+    }
     printf("output directory: %s\n", OUTPUT_DIR);
     printf("input raw: %s\n", INPUT_RAW);
     printf("output raw: %s\n", OUTPUT_RAW);
@@ -600,7 +714,7 @@ int main(int argc, char **argv) {
             break;
         }
 
-        apply_gain_0_3(input_buffer, output_buffer, (size_t)read_frames * cfg.channels);
+        process_audio_block(&process_state, input_buffer, output_buffer, read_frames);
 
         if (fwrite(output_buffer, sizeof(int16_t) * cfg.channels, (size_t)read_frames, output_raw) != (size_t)read_frames) {
             fprintf(stderr, "Failed to write %s: %s\n", OUTPUT_RAW, strerror(errno));
@@ -663,6 +777,7 @@ cleanup:
     if (stats != NULL) {
         fclose(stats);
     }
+    free_process_state(&process_state);
     free(input_buffer);
     free(output_buffer);
 
